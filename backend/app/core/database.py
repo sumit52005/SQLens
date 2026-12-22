@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 import tempfile
 from typing import Generator
@@ -20,6 +21,11 @@ def format_database_url(url_str: str) -> str:
         url_str = "postgresql://" + url_str[len("postgres://"):]
 
     if url_str.startswith("sqlite"):
+        # On Vercel serverless, the deployment directory is read-only; redirect relative SQLite paths to /tmp.
+        if os.environ.get("VERCEL") and not url_str.startswith("sqlite:////") and ":memory:" not in url_str:
+            sqlite_path = (Path(tempfile.gettempdir()) / "sqlens.db").as_posix()
+            logger.warning(f"Redirecting relative SQLite URL to writable temp path: sqlite:///{sqlite_path}")
+            return f"sqlite:///{sqlite_path}"
         return url_str
 
     # Ensure sslmode=require for remote PostgreSQL / Supabase

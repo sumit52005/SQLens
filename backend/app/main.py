@@ -38,6 +38,12 @@ app.add_middleware(
 app.include_router(api_router, prefix=settings.API_V1_STR)
 app.include_router(api_router)
 
+# Ensure metadata tables exist even on serverless runtimes where ASGI lifespan may not run
+try:
+    Base.metadata.create_all(bind=engine)
+except Exception as e:
+    logger.error(f"Error initializing metadata database tables at import time: {e}")
+
 @app.get("/")
 @app.get("/api")
 def root():
