@@ -40,12 +40,20 @@ class GeminiProvider(BaseAIProvider):
             self._client = genai.Client(api_key=self.api_key)
         return self._client
 
+    def _candidate_models(self) -> List[str]:
+        """Builds prioritized Gemini model list, putting current supported models ahead of retired ones."""
+        models: List[str] = []
+        deprecated = {"gemini-2.0-flash", "gemini-1.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"}
+        if self.model_name and self.model_name not in deprecated:
+            models.append(self.model_name)
+        for fb in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"]:
+            if fb not in models:
+                models.append(fb)
+        return models
+
     async def _call_gemini_with_fallback(self, client: genai.Client, contents: Any, config: Any) -> Any:
         """Executes Gemini generation with native async client and multi-model fallback cascade."""
-        models_to_try = [self.model_name]
-        for fb in ["gemini-2.0-flash", "gemini-3.5-flash-lite", "gemini-1.5-flash", "gemini-2.5-flash", "gemini-3.5-flash"]:
-            if fb not in models_to_try:
-                models_to_try.append(fb)
+        models_to_try = self._candidate_models()
 
         attempt_timeout = max(self.timeout, 25)
         last_error = None
@@ -64,7 +72,7 @@ class GeminiProvider(BaseAIProvider):
                 )
             except APIError as e:
                 err_str = str(e)
-                if any(x in err_str for x in ["503", "UNAVAILABLE", "404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED", "500"]):
+                if any(x in err_str for x in ["503", "UNAVAILABLE", "404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED", "500", "no longer available"]):
                     logger.warning(f"Gemini model '{m}' returned error: {err_str[:100]}. Trying fallback model...")
                     last_error = e
                     continue
@@ -82,7 +90,7 @@ class GeminiProvider(BaseAIProvider):
 
     async def test_connection(self) -> Dict[str, Any]:
         """
-        Tests Gemini connection (cached for 300s to keep page loads instant).
+        Tests Gemini connection across supported models (cached for 300s to keep page loads instant).
         """
         if not self.api_key:
             return {
@@ -105,52 +113,52 @@ class GeminiProvider(BaseAIProvider):
                 "message": "Unable to initialize Gemini client."
             }
 
-        try:
-            loop = asyncio.get_running_loop()
-            response = await loop.run_in_executor(
-                None,
-                lambda: client.models.generate_content(
-                    model=self.model_name,
-                    contents="Respond with OK."
+        last_err = None
+        for m in self._candidate_models():
+            try:
+                response = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=m,
+                        contents="Respond with OK."
+                    ),
+                    timeout=min(self.timeout, 15)
                 )
-            )
 
-            if response and response.text:
-                result = {
-                    "success": True,
-                    "configured": True,
-                    "status": "connected",
-                    "provider": "Gemini",
-                    "model": self.model_name,
-                    "message": "Gemini API connection test successful."
-                }
-                self._cached_health = result
-                self._cached_health_time = now
-                return result
-            else:
-                return {
-                    "success": False,
-                    "configured": True,
-                    "status": "empty_response",
-                    "message": "Gemini returned an empty response."
-                }
+                if response and response.text:
+                    self.model_name = m
+                    result = {
+                        "success": True,
+                        "configured": True,
+                        "status": "connected",
+                        "provider": "Gemini",
+                        "model": m,
+                        "message": "Gemini API connection test successful."
+                    }
+                    self._cached_health = result
+                    self._cached_health_time = now
+                    return result
+            except APIError as e:
+                logger.warning(f"Gemini API error during connection test with model '{m}': {e}")
+                last_err = e
+                continue
+            except Exception as e:
+                logger.warning(f"Unexpected error during Gemini connection test with model '{m}': {e}")
+                last_err = e
+                continue
 
-        except APIError as e:
-            logger.error(f"Gemini API error during connection test: {e}")
+        if isinstance(last_err, APIError):
             return {
                 "success": False,
                 "configured": True,
                 "status": "api_error",
-                "message": f"Gemini API connection failed: {e.message if hasattr(e, 'message') else str(e)}"
+                "message": f"Gemini API connection failed: {last_err.message if hasattr(last_err, 'message') else str(last_err)}"
             }
-        except Exception as e:
-            logger.error(f"Unexpected error during Gemini connection test: {e}")
-            return {
-                "success": False,
-                "configured": True,
-                "status": "error",
-                "message": f"Gemini connection failed: {str(e)}"
-            }
+        return {
+            "success": False,
+            "configured": True,
+            "status": "error",
+            "message": f"Gemini connection failed: {str(last_err) if last_err else 'No available model responded.'}"
+        }
 
     async def analyze_intent(
         self,

@@ -38,6 +38,18 @@ class Settings(BaseSettings):
         "extra": "ignore"
     }
 
+    def model_post_init(self, __context) -> None:
+        # On Vercel serverless, the deployment filesystem is read-only outside /tmp.
+        if os.environ.get("VERCEL"):
+            temp_root = Path(tempfile.gettempdir()).resolve()
+            upload_path = Path(self.UPLOAD_DIRECTORY)
+            try:
+                is_in_tmp = upload_path.is_absolute() and temp_root in upload_path.resolve().parents or upload_path.resolve() == temp_root
+            except Exception:
+                is_in_tmp = False
+            if not is_in_tmp:
+                self.UPLOAD_DIRECTORY = str(temp_root / "sqlens_uploads")
+
 
 settings = Settings()
 

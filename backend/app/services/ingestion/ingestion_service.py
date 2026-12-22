@@ -1,6 +1,8 @@
 import os
+import tempfile
 import uuid
 import logging
+from pathlib import Path
 from typing import Tuple
 from fastapi import UploadFile, HTTPException, status
 from sqlalchemy.orm import Session
@@ -57,10 +59,18 @@ class IngestionService:
         dataset_id = str(uuid.uuid4())
         schema_name = f"ds_{uuid.uuid4().hex}"
 
-        # Ensure upload directory exists
-        os.makedirs(settings.UPLOAD_DIRECTORY, exist_ok=True)
+        # Ensure upload directory exists (fall back to writable temp dir on read-only serverless FS)
+        upload_dir = settings.UPLOAD_DIRECTORY
+        try:
+            os.makedirs(upload_dir, exist_ok=True)
+        except OSError as fs_err:
+            fallback_dir = str(Path(tempfile.gettempdir()) / "sqlens_uploads")
+            logger.warning(f"Upload dir '{upload_dir}' not writable ({fs_err}). Falling back to '{fallback_dir}'.")
+            upload_dir = fallback_dir
+            os.makedirs(upload_dir, exist_ok=True)
+
         stored_filename = f"{dataset_id}{ext}"
-        storage_path = os.path.join(settings.UPLOAD_DIRECTORY, stored_filename)
+        storage_path = os.path.join(upload_dir, stored_filename)
 
         # Read file contents and check file size
         max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
@@ -80,8 +90,16 @@ class IngestionService:
             )
 
         # Save file to disk
-        with open(storage_path, "wb") as f:
-            f.write(contents)
+        try:
+            with open(storage_path, "wb") as f:
+                f.write(contents)
+        except OSError as write_err:
+            fallback_dir = str(Path(tempfile.gettempdir()) / "sqlens_uploads")
+            logger.warning(f"Failed writing to '{storage_path}' ({write_err}). Retrying in '{fallback_dir}'.")
+            os.makedirs(fallback_dir, exist_ok=True)
+            storage_path = os.path.join(fallback_dir, stored_filename)
+            with open(storage_path, "wb") as f:
+                f.write(contents)
 
         # Create initial metadata record with status PROCESSING
         dataset = Dataset(
@@ -95,8 +113,16 @@ class IngestionService:
             storage_path=storage_path,
             session_id=session_id
         )
-        db.add(dataset)
-        db.commit()
+        try:
+            db.add(dataset)
+            db.commit()
+        except Exception as db_err:
+            db.rollback()
+            logger.error(f"Failed to create dataset metadata record: {db_err}", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Database error creating dataset record: {db_err}"
+            )
 
         # Ingestion phase with schema cleanup on failure
         try:

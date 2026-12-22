@@ -43,7 +43,7 @@ class AIService:
             status=result.get("status", "unknown"),
             configured=result.get("configured", False),
             provider=result.get("provider", "Gemini"),
-            model=settings.GEMINI_MODEL,
+            model=result.get("model", settings.GEMINI_MODEL),
             message=result.get("message", "AI provider status checked.")
         )
 

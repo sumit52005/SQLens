@@ -198,8 +198,14 @@ async def load_sample_dataset(
             detail="Sample dataset file not found on server."
         )
 
-    with open(sample_file, "rb") as f:
-        content = f.read()
+    try:
+        with open(sample_file, "rb") as f:
+            content = f.read()
+    except OSError as read_err:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to read sample dataset file: {read_err}"
+        )
 
     from io import BytesIO
     filename = os.path.basename(sample_file)
