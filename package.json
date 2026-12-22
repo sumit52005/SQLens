@@ -4,7 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node dev.js",
+    "dev:frontend": "vite",
+    "dev:backend": "backend\\venv\\Scripts\\uvicorn.exe app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload",
     "build": "tsc && vite build",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview"

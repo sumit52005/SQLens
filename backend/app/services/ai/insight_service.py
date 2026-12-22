@@ -47,10 +47,39 @@ class InsightService:
                 columns=col_names,
                 sample_rows=sample_rows
             )
+            # If provider returned empty highlights, build fallback highlights from data
+            if not insight_res.key_highlights and rows:
+                insight_res.key_highlights = self._generate_fallback_highlights(col_names, rows)
             return insight_res
         except Exception as e:
             logger.error(f"Insight generation fallback triggered due to error: {e}")
+            fallback_highlights = self._generate_fallback_highlights(col_names, rows)
+            first_row_desc = ", ".join(f"{k}: {v}" for k, v in list(rows[0].items())[:3])
             return AIInsightResult(
-                summary_insight="Query executed successfully.",
-                key_highlights=[]
+                summary_insight=f"Returned {len(rows)} matching record{'s' if len(rows) != 1 else ''}. Top record: {first_row_desc}.",
+                key_highlights=fallback_highlights
             )
+
+    def _generate_fallback_highlights(self, col_names: List[str], rows: List[Dict[str, Any]]) -> List[str]:
+        """Generates grounded data highlights directly from result rows as an instant fallback."""
+        highlights = [f"Total rows retrieved: {len(rows)}"]
+        if not rows:
+            return highlights
+
+        first_row = rows[0]
+        # Find numeric column to highlight top metric
+        for col in col_names:
+            val = first_row.get(col)
+            if isinstance(val, (int, float)):
+                highlights.append(f"Top {col}: {val:,}" if isinstance(val, int) else f"Top {col}: {val:.2f}")
+                break
+
+        if len(rows) > 1:
+            last_row = rows[-1]
+            for col in col_names:
+                val = last_row.get(col)
+                if isinstance(val, (int, float)):
+                    highlights.append(f"Min {col} in view: {val:,}" if isinstance(val, int) else f"Min {col} in view: {val:.2f}")
+                    break
+
+        return highlights

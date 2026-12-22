@@ -49,11 +49,46 @@ class QueryExecutionService:
         # SQLite fallback table mapping
         try:
             ast = sqlglot.parse_one(sql, read="postgres")
-            valid_tables = set(table_names)
+            valid_tables = {t.lower() for t in table_names}
+            prefix = f"{dataset_schema_name}__" if dataset_schema_name else ""
+
             for tbl_node in ast.find_all(exp.Table):
-                if tbl_node.name.lower() in valid_tables:
-                    prefix = f"{dataset_schema_name}__" if dataset_schema_name else ""
-                    tbl_node.set("this", exp.to_identifier(f"{prefix}{tbl_node.name.lower()}"))
+                # Clear schema/db qualifier like "public" in SQLite
+                tbl_node.set("db", None)
+                cur_name = tbl_node.name.lower().strip('"')
+
+                # Check direct match
+                target_table = None
+                if cur_name in valid_tables:
+                    target_table = cur_name
+                elif len(valid_tables) == 1:
+                    # Single-table dataset: map reference directly
+                    target_table = list(valid_tables)[0]
+                else:
+                    # Fuzzy match (e.g. 'orders' -> 'orders_1')
+                    for vt in valid_tables:
+                        if vt == cur_name or vt.startswith(cur_name) or cur_name.startswith(vt):
+                            target_table = vt
+                            break
+
+                if target_table:
+                    tbl_node.set("this", exp.to_identifier(f"{prefix}{target_table}"))
+
+            # Convert PostgreSQL EXTRACT to SQLite STRFTIME
+            for ex in ast.find_all(exp.Extract):
+                part = str(ex.this).lower()
+                fmt = "%Y" if "year" in part else ("%m" if "month" in part else ("%d" if "day" in part else "%Y-%m-%d"))
+                new_node = exp.Anonymous(this="strftime", expressions=[exp.Literal.string(fmt), ex.expression])
+                ex.replace(new_node)
+
+            # Convert PostgreSQL DATE_TRUNC / TIMESTAMP_TRUNC to SQLite STRFTIME
+            for node in ast.find_all(exp.DateTrunc, exp.TimestampTrunc):
+                part = str(node.args.get("unit") or node.this or "").lower().strip("'\"")
+                dt_expr = node.this if node.args.get("unit") else node.expression
+                fmt = "%Y-01-01" if "year" in part else ("%Y-%m-01" if "month" in part else "%Y-%m-%d")
+                new_node = exp.Anonymous(this="strftime", expressions=[exp.Literal.string(fmt), dt_expr])
+                node.replace(new_node)
+
             return ast.sql(dialect="sqlite")
         except Exception as err:
             logger.warning(f"AST table rewrite fallback for SQLite: {err}")

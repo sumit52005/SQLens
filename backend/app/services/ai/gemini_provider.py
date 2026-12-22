@@ -29,15 +29,60 @@ class GeminiProvider(BaseAIProvider):
         self.model_name = settings.GEMINI_MODEL
         self.timeout = settings.GEMINI_TIMEOUT_SECONDS
         self.temperature = settings.GEMINI_TEMPERATURE
+        self._cached_health: Optional[Dict[str, Any]] = None
+        self._cached_health_time: float = 0.0
+        self._client: Optional[genai.Client] = None
 
     def _get_client(self) -> Optional[genai.Client]:
         if not self.api_key:
             return None
-        return genai.Client(api_key=self.api_key)
+        if self._client is None:
+            self._client = genai.Client(api_key=self.api_key)
+        return self._client
+
+    async def _call_gemini_with_fallback(self, client: genai.Client, contents: Any, config: Any) -> Any:
+        """Executes Gemini generation with native async client and multi-model fallback cascade."""
+        models_to_try = [self.model_name]
+        for fb in ["gemini-2.0-flash", "gemini-3.5-flash-lite", "gemini-1.5-flash", "gemini-2.5-flash", "gemini-3.5-flash"]:
+            if fb not in models_to_try:
+                models_to_try.append(fb)
+
+        attempt_timeout = max(self.timeout, 25)
+        last_error = None
+
+        for idx, m in enumerate(models_to_try):
+            current_timeout = attempt_timeout if idx == 0 else min(attempt_timeout, 15)
+            try:
+                # Use native async client.aio.models.generate_content for optimal non-blocking performance
+                return await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=m,
+                        contents=contents,
+                        config=config
+                    ),
+                    timeout=current_timeout
+                )
+            except APIError as e:
+                err_str = str(e)
+                if any(x in err_str for x in ["503", "UNAVAILABLE", "404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED", "500"]):
+                    logger.warning(f"Gemini model '{m}' returned error: {err_str[:100]}. Trying fallback model...")
+                    last_error = e
+                    continue
+                raise
+            except asyncio.TimeoutError:
+                logger.warning(f"Gemini model '{m}' timed out after {current_timeout}s. Trying fallback model...")
+                last_error = RuntimeError(f"Request timed out with model {m}")
+                continue
+            except Exception as e:
+                logger.warning(f"Gemini model '{m}' encountered error: {e}. Trying fallback model...")
+                last_error = e
+                continue
+
+        raise last_error or RuntimeError("All Gemini model attempts failed.")
 
     async def test_connection(self) -> Dict[str, Any]:
         """
-        Tests Gemini connection by sending a simple health check request.
+        Tests Gemini connection (cached for 300s to keep page loads instant).
         """
         if not self.api_key:
             return {
@@ -46,6 +91,10 @@ class GeminiProvider(BaseAIProvider):
                 "status": "not_configured",
                 "message": "Gemini API key is not configured. Please set GEMINI_API_KEY in backend/.env"
             }
+
+        now = asyncio.get_event_loop().time()
+        if self._cached_health and (now - self._cached_health_time) < 300:
+            return self._cached_health
 
         client = self._get_client()
         if not client:
@@ -57,18 +106,17 @@ class GeminiProvider(BaseAIProvider):
             }
 
         try:
-            # Send small test request
             loop = asyncio.get_running_loop()
             response = await loop.run_in_executor(
                 None,
                 lambda: client.models.generate_content(
                     model=self.model_name,
-                    contents="Respond with the word OK."
+                    contents="Respond with OK."
                 )
             )
 
             if response and response.text:
-                return {
+                result = {
                     "success": True,
                     "configured": True,
                     "status": "connected",
@@ -76,6 +124,9 @@ class GeminiProvider(BaseAIProvider):
                     "model": self.model_name,
                     "message": "Gemini API connection test successful."
                 }
+                self._cached_health = result
+                self._cached_health_time = now
+                return result
             else:
                 return {
                     "success": False,
@@ -133,20 +184,8 @@ class GeminiProvider(BaseAIProvider):
             max_output_tokens=settings.GEMINI_MAX_OUTPUT_TOKENS,
         )
 
-        loop = asyncio.get_running_loop()
         try:
-            # Execute Gemini call in threadpool with timeout
-            response = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None,
-                    lambda: client.models.generate_content(
-                        model=self.model_name,
-                        contents=user_prompt,
-                        config=config
-                    )
-                ),
-                timeout=self.timeout
-            )
+            response = await self._call_gemini_with_fallback(client, user_prompt, config)
 
             if not response or not response.text:
                 raise ValueError("Gemini returned an empty response.")
@@ -224,19 +263,8 @@ class GeminiProvider(BaseAIProvider):
             max_output_tokens=settings.GEMINI_MAX_OUTPUT_TOKENS,
         )
 
-        loop = asyncio.get_running_loop()
         try:
-            response = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None,
-                    lambda: client.models.generate_content(
-                        model=self.model_name,
-                        contents=user_prompt,
-                        config=config
-                    )
-                ),
-                timeout=self.timeout
-            )
+            response = await self._call_gemini_with_fallback(client, user_prompt, config)
 
             if not response or not response.text:
                 raise ValueError("Gemini returned an empty response.")
@@ -315,19 +343,8 @@ class GeminiProvider(BaseAIProvider):
             max_output_tokens=settings.GEMINI_MAX_OUTPUT_TOKENS,
         )
 
-        loop = asyncio.get_running_loop()
         try:
-            response = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None,
-                    lambda: client.models.generate_content(
-                        model=self.model_name,
-                        contents=user_prompt,
-                        config=config
-                    )
-                ),
-                timeout=self.timeout
-            )
+            response = await self._call_gemini_with_fallback(client, user_prompt, config)
 
             if not response or not response.text:
                 raise ValueError("Gemini returned an empty response.")
@@ -381,19 +398,8 @@ class GeminiProvider(BaseAIProvider):
             max_output_tokens=settings.GEMINI_MAX_OUTPUT_TOKENS,
         )
 
-        loop = asyncio.get_running_loop()
         try:
-            response = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None,
-                    lambda: client.models.generate_content(
-                        model=self.model_name,
-                        contents=user_prompt,
-                        config=config
-                    )
-                ),
-                timeout=self.timeout
-            )
+            response = await self._call_gemini_with_fallback(client, user_prompt, config)
 
             if not response or not response.text:
                 raise ValueError("Gemini returned an empty response for SQL generation.")
@@ -465,19 +471,8 @@ class GeminiProvider(BaseAIProvider):
             max_output_tokens=1000,
         )
 
-        loop = asyncio.get_running_loop()
         try:
-            response = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None,
-                    lambda: client.models.generate_content(
-                        model=self.model_name,
-                        contents=user_prompt,
-                        config=config
-                    )
-                ),
-                timeout=self.timeout
-            )
+            response = await self._call_gemini_with_fallback(client, user_prompt, config)
 
             if not response or not response.text:
                 return AIInsightResult(

@@ -628,8 +628,13 @@ export const QueryWorkspace: React.FC<QueryWorkspaceProps> = ({ datasetId, datas
                   {turn.fullAnalysis && turn.fullAnalysis.execution?.success && (
                     <div className="space-y-4">
                       {/* AI Insight Card */}
-                      {turn.fullAnalysis.insight && (
+                      {turn.fullAnalysis.insight ? (
                         <ResultInsightCard insight={turn.fullAnalysis.insight} />
+                      ) : (
+                        <div className="p-4 rounded-2xl bg-slate-900/60 dark:bg-[#2e2e2e] border border-slate-800/80 dark:border-[#404040] flex items-center space-x-3 text-xs text-slate-400 dark:text-[#A0A0A0] animate-pulse">
+                          <div className="w-2 h-2 rounded-full bg-brand-500 animate-ping" />
+                          <span>Analyzing data for AI executive insights...</span>
+                        </div>
                       )}
 
                       {/* Chart Recommendation Visual */}

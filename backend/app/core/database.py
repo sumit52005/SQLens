@@ -1,6 +1,8 @@
 import logging
+from pathlib import Path
+import tempfile
 from typing import Generator
-from sqlalchemy import create_engine, text, inspect
+from sqlalchemy import create_engine, text, inspect, event
 from sqlalchemy.orm import sessionmaker, declarative_base
 from app.core.config import settings
 
@@ -46,13 +48,79 @@ def create_app_engine(raw_url: str):
     except Exception as e:
         if not db_url.startswith("sqlite"):
             logger.warning(f"PostgreSQL connection failed ({e}). Falling back to local SQLite database.")
-            import tempfile
-            fallback_url = f"sqlite:///{Path(tempfile.gettempdir()) / 'sqlens.db'}"
+            sqlite_path = (Path(tempfile.gettempdir()) / "sqlens.db").as_posix()
+            fallback_url = f"sqlite:///{sqlite_path}"
             return create_engine(fallback_url, pool_pre_ping=True, connect_args={"check_same_thread": False})
         else:
             raise e
 
 engine = create_app_engine(settings.DATABASE_URL)
+
+@event.listens_for(engine, "connect")
+def register_sqlite_functions(dbapi_connection, connection_record):
+    """Register PostgreSQL-compatible scalar functions in SQLite."""
+    if not hasattr(dbapi_connection, "create_function"):
+        return
+
+    import re
+    from datetime import datetime
+
+    def ilike(a, b):
+        if a is None or b is None:
+            return False
+        pattern = re.escape(str(b)).replace(r"\%", ".*").replace(r"\_", ".")
+        return bool(re.match(f"^{pattern}$", str(a), re.IGNORECASE))
+
+    def date_trunc(part, dt_val):
+        if not dt_val:
+            return None
+        dt_str = str(dt_val)[:19]
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                d = datetime.strptime(dt_str, fmt)
+                p = str(part).lower()
+                if p == "year":
+                    return d.strftime("%Y-01-01 00:00:00")
+                elif p == "month":
+                    return d.strftime("%Y-%m-01 00:00:00")
+                elif p == "day":
+                    return d.strftime("%Y-%m-%d 00:00:00")
+                elif p == "hour":
+                    return d.strftime("%Y-%m-%d %H:00:00")
+            except ValueError:
+                pass
+        return str(dt_val)
+
+    def timestamp_trunc(dt_val, part):
+        return date_trunc(part, dt_val)
+
+    def extract(part, dt_val):
+        if not dt_val:
+            return None
+        dt_str = str(dt_val)[:19]
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                d = datetime.strptime(dt_str, fmt)
+                p = str(part).lower()
+                if "year" in p:
+                    return d.year
+                elif "month" in p:
+                    return d.month
+                elif "day" in p:
+                    return d.day
+                elif "hour" in p:
+                    return d.hour
+            except ValueError:
+                pass
+        return None
+
+    try:
+        dbapi_connection.create_function("ilike", 2, ilike)
+        dbapi_connection.create_function("date_trunc", 2, date_trunc)
+        dbapi_connection.create_function("timestamp_trunc", 2, timestamp_trunc)
+        dbapi_connection.create_function("extract", 2, extract)
+    except Exception as e:
+        logger.warning(f"Could not register SQLite custom functions: {e}")
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 

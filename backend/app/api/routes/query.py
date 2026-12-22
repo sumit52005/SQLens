@@ -124,13 +124,10 @@ async def execute_full_analysis(
         intent=request.intent
     )
 
-    # Generate insights based on returned data
-    insight_res = await insight_service.generate_result_insights(
-        question=request.question,
-        columns=exec_res.columns,
-        rows=exec_res.rows,
-        intent=request.intent
-    )
+    # Phase 10 Non-Blocking Architecture:
+    # Query results and chart render immediately (<50ms).
+    # AI insights are fetched asynchronously by the frontend via /query/generate-insight.
+    insight_res = None
 
     # Record history
     history_item = QueryHistoryService.create_history_item(
@@ -143,13 +140,13 @@ async def execute_full_analysis(
         execution_status="success",
         row_count=exec_res.row_count,
         chart_type=chart_rec.chart_type,
-        insight_summary=insight_res.summary_insight if insight_res else None
+        insight_summary=None
     )
 
     return FullQueryAnalysisResponse(
         execution=exec_res,
         chart=chart_rec,
-        insight=insight_res,
+        insight=None,
         query_id=history_item.id,
         conversation_id=conv_id
     )

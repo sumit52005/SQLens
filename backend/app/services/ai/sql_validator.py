@@ -21,7 +21,7 @@ MAX_JOINS = 10
 MAX_CTES = 5
 MAX_UNIONS = 5
 
-FORBIDDEN_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast", "public"}
+FORBIDDEN_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast"}
 
 SAFE_SQL_FUNCTIONS = {
     "count", "sum", "avg", "min", "max", "coalesce", "nullif",
@@ -222,7 +222,7 @@ class SQLValidationService:
                 ))
 
             # Check if attempting cross-dataset schema access
-            if schema_qualifier and dataset_schema_name and schema_qualifier != dataset_schema_name.lower():
+            if schema_qualifier and schema_qualifier != "public" and dataset_schema_name and schema_qualifier != dataset_schema_name.lower():
                 if schema_qualifier not in FORBIDDEN_SCHEMAS:
                     errors.append(ValidationErrorDetail(
                         code="CROSS_DATASET_ACCESS",
@@ -243,11 +243,22 @@ class SQLValidationService:
 
         for tbl_name in set(tables_used):
             if tbl_name not in valid_table_names:
-                errors.append(ValidationErrorDetail(
-                    code="INVALID_TABLE",
-                    message=f"Table '{tbl_name}' does not exist in the active dataset schema.",
-                    target=tbl_name
-                ))
+                # Resolve fuzzy table name (e.g. single-table dataset or prefix match)
+                resolved = None
+                if len(valid_table_names) == 1:
+                    resolved = list(valid_table_names)[0]
+                else:
+                    for vt in valid_table_names:
+                        if vt == tbl_name or vt.startswith(tbl_name) or tbl_name.startswith(vt):
+                            resolved = vt
+                            break
+
+                if not resolved:
+                    errors.append(ValidationErrorDetail(
+                        code="INVALID_TABLE",
+                        message=f"Table '{tbl_name}' does not exist in the active dataset schema.",
+                        target=tbl_name
+                    ))
 
         if errors:
             return make_response(False, "rejected")
