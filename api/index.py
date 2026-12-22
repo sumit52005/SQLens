@@ -1,5 +1,4 @@
 import sys
-import os
 from pathlib import Path
 
 # Add project root and backend directory to sys.path for seamless Vercel / serverless routing
@@ -12,7 +11,6 @@ if str(backend_dir) not in sys.path:
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-try:
-    from app.main import app
-except ImportError:
-    from backend.app.main import app  # type: ignore
+from app.main import app as _fastapi_app
+
+app = _fastapi_app
